@@ -38,12 +38,14 @@
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></symbol>
     <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19H7a5 5 0 1 1 1.1-9.9A6 6 0 0 1 19.6 11 4 4 0 0 1 17.5 19z"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-ai" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="m12 7.5 1.1 2.9 2.9 1.1-2.9 1.1-1.1 2.9-1.1-2.9-2.9-1.1 2.9-1.1z"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></symbol>
     <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3"/></symbol>
   </svg>
 
   <header class="app-header">
     <h1 class="app-title">かんたん家計簿</h1>
-    <div class="month-nav" aria-label="表示する月">
+    <div class="month-nav" role="group" aria-label="表示する月">
       <button type="button" class="icon-btn" id="prev-month" aria-label="前の月">
         <svg class="icon" aria-hidden="true"><use href="#i-left"/></svg>
       </button>
@@ -135,6 +137,45 @@
       </section>
     </section>
 
+    <!-- AI 相談 -->
+    <section id="view-ai" class="view" aria-labelledby="ai-heading" hidden>
+      <h2 id="ai-heading" class="view-title">AIに相談</h2>
+      <p class="help ai-intro">自分のPCで動く <strong>OpenJarvis</strong>（ローカルAI）に、表示中の月の家計簿について相談できます。データはこの端末から OpenJarvis に直接送られ、Cloudflare には送られません。</p>
+
+      <section class="card" id="ai-unconfigured" hidden>
+        <p class="help">OpenJarvis の接続先が未設定です。</p>
+        <button type="button" class="btn btn-secondary" id="ai-go-settings">設定を開く</button>
+      </section>
+
+      <div class="ai-presets" id="ai-presets" role="group" aria-label="質問の例">
+        <button type="button" class="chip" data-q="この月の支出を分析して、気になる点を3つ教えてください。">この月を分析</button>
+        <button type="button" class="chip" data-q="前月や過去の平均と比べて、増えた支出・減った支出と考えられる理由を教えてください。">前月・平均と比較</button>
+        <button type="button" class="chip" data-q="無理なく続けられる節約のアイデアを、金額の目安つきで教えてください。">節約のヒント</button>
+        <button type="button" class="chip" data-q="固定費（家賃・通信・サブスク・保険）の見直しポイントを教えてください。">固定費の見直し</button>
+      </div>
+
+      <div class="ai-log" id="ai-log" aria-live="polite" aria-busy="false"></div>
+
+      <form id="ai-form" class="card form" novalidate>
+        <div class="field">
+          <label class="label" for="ai-question">質問</label>
+          <textarea class="input ai-question" id="ai-question" name="question" rows="3" maxlength="1000" placeholder="例：外食を月にいくらまでに抑えればいい？"></textarea>
+        </div>
+        <label class="check">
+          <input type="checkbox" id="ai-include-details" name="includeDetails">
+          <span>表示中の月の明細（日付・金額・メモ）も送る</span>
+        </label>
+        <p class="error" id="ai-error" role="alert" hidden></p>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary" id="ai-send">
+            <svg class="icon" aria-hidden="true"><use href="#i-send"/></svg>送信
+          </button>
+          <button type="button" class="btn btn-ghost" id="ai-stop" hidden>停止</button>
+          <button type="button" class="btn btn-ghost" id="ai-reset">会話をリセット</button>
+        </div>
+      </form>
+    </section>
+
     <!-- 設定 -->
     <section id="view-settings" class="view" aria-labelledby="settings-heading" hidden>
       <h2 id="settings-heading" class="view-title">設定</h2>
@@ -200,7 +241,7 @@
         <form id="recurring-form" class="form recurring-form" novalidate>
           <div class="field">
             <label class="label" for="rec-category">カテゴリ</label>
-            <select class="input" id="rec-category" name="category" required></select>
+            <select class="input" id="rec-category" name="category"></select>
           </div>
           <div class="field-row">
             <div class="field">
@@ -218,6 +259,30 @@
           </div>
           <p class="error" id="rec-error" hidden>1円以上の金額を入力してください</p>
           <button type="submit" class="btn btn-secondary">固定費を追加</button>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="ai-settings-heading">
+        <h3 id="ai-settings-heading" class="card-title">
+          <svg class="icon" aria-hidden="true"><use href="#i-ai"/></svg>OpenJarvis（AI相談）
+        </h3>
+        <p class="help">PCで <code>jarvis serve</code> を起動し、その接続先を入力します。詳しい手順は README を参照してください。</p>
+        <form id="ai-settings-form" class="form" novalidate>
+          <div class="field">
+            <label class="label" for="ai-url">接続先URL</label>
+            <input class="input" id="ai-url" name="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:8000" required>
+          </div>
+          <div class="field">
+            <label class="label" for="ai-key">APIキー（設定している場合のみ）</label>
+            <input class="input" id="ai-key" name="apiKey" type="password" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="field">
+            <label class="label" for="ai-model">モデル（空欄なら最初に見つかったもの）</label>
+            <input class="input" id="ai-model" name="model" type="text" autocomplete="off" spellcheck="false" list="ai-model-options" placeholder="例：qwen3:8b">
+            <datalist id="ai-model-options"></datalist>
+          </div>
+          <p class="sync-status" id="ai-test-status" role="status" aria-live="polite" hidden></p>
+          <button type="submit" class="btn btn-secondary">保存して接続テスト</button>
         </form>
       </section>
 
@@ -247,6 +312,9 @@
     <button type="button" class="tab" data-view="summary">
       <svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg><span>集計</span>
     </button>
+    <button type="button" class="tab" data-view="ai">
+      <svg class="icon" aria-hidden="true"><use href="#i-ai"/></svg><span>AI相談</span>
+    </button>
     <button type="button" class="tab" data-view="settings">
       <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>設定</span>
     </button>
@@ -257,6 +325,7 @@
   <script src="js/categories.js"></script>
   <script src="js/store.js"></script>
   <script src="js/sync.js"></script>
+  <script src="js/ai.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 'use strict';
 // オフラインでも使えるようにアプリ本体をキャッシュする
-const CACHE = 'kakeibo-v2';
+const CACHE = 'kakeibo-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const ASSETS = [
   './js/categories.js',
   './js/store.js',
   './js/sync.js',
+  './js/ai.js',
   './js/app.js',
   './icons/icon.svg',
   './icons/icon-192.png',

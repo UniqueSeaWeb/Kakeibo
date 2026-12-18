@@ -96,7 +96,8 @@
     if (currentView === 'input') renderQuickSummary();
     if (currentView === 'list') renderList();
     if (currentView === 'summary') renderSummary();
-    if (currentView === 'settings') renderRecurring();
+    if (currentView === 'settings') { renderRecurring(); renderAiSettings(); }
+    if (currentView === 'ai') renderAi();
   }
 
   // ---------- 記録フォーム ----------
@@ -516,6 +517,7 @@
     });
 
     initSync();
+    initAi();
     render();
 
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
@@ -643,6 +645,217 @@
       syncInfo = info;
       renderSync();
       if (Sync.connected) Sync.syncNow();
+    });
+  }
+
+  // ---------- AI 相談（OpenJarvis） ----------
+  const ai = { history: [], controller: null };
+
+  const AI_ERROR_TEXT = {
+    invalid_url: '接続先URLが正しくありません。設定を確認してください',
+    unauthorized: 'APIキーが違うか、未入力です',
+    no_model: 'OpenJarvis に使えるモデルがありません。PC で jarvis doctor を確認してください',
+    no_stream: 'このブラウザは応答の受信に対応していません'
+  };
+
+  function aiErrorText(e) {
+    if (e.code === 'network') {
+      return `OpenJarvis に接続できません。(1) PC で jarvis serve が起動しているか、(2) 起動時の OPENJARVIS_CORS_ORIGINS に ${location.origin} を入れたか、(3) 接続先URLが Worker の AI_ORIGINS に含まれているか を確認してください`;
+    }
+    if (AI_ERROR_TEXT[e.code]) return AI_ERROR_TEXT[e.code];
+    if (e.code && e.code.startsWith('http_')) return `OpenJarvis がエラーを返しました（${e.code.slice(5)}${e.message && e.message !== e.code ? `：${e.message}` : ''}）`;
+    return `エラーが発生しました（${e.message || e.code}）`;
+  }
+
+  /** AI の応答（Markdown 風のテキスト）を安全に DOM へ変換する。HTML としては解釈しない */
+  function renderAiText(text) {
+    const frag = document.createDocumentFragment();
+    let list = null;
+    const inline = (str) => {
+      const nodes = [];
+      str.split(/(\*\*[^*]+\*\*)/g).forEach((part) => {
+        if (/^\*\*[^*]+\*\*$/.test(part)) nodes.push(el('strong', {}, part.slice(2, -2)));
+        else if (part) nodes.push(part);
+      });
+      return nodes;
+    };
+    for (const raw of text.split('\n')) {
+      const line = raw.trimEnd();
+      const bullet = line.match(/^\s*(?:[-*・]|\d+[.)])\s+(.*)$/);
+      if (bullet) {
+        if (!list) { list = el('ul', { class: 'ai-list' }); frag.append(list); }
+        list.append(el('li', {}, ...inline(bullet[1])));
+        continue;
+      }
+      list = null;
+      if (!line.trim()) continue;
+      const heading = line.match(/^#{1,6}\s+(.*)$/);
+      if (heading) frag.append(el('p', { class: 'ai-heading' }, ...inline(heading[1].replace(/\*\*/g, ''))));
+      else if (/^\s*(-{3,}|\|?[-:| ]+\|[-:| ]*)$/.test(line)) continue;
+      else frag.append(el('p', {}, ...inline(line)));
+    }
+    return frag;
+  }
+
+  function aiMessageNode(role, text) {
+    const body = el('div', { class: 'ai-body' });
+    if (role === 'assistant') body.append(renderAiText(text));
+    else body.textContent = text;
+    return el('div', { class: `ai-msg is-${role}` },
+      el('p', { class: 'ai-role' }, role === 'user' ? 'あなた' : 'OpenJarvis'),
+      body);
+  }
+
+  function renderAi() {
+    const configured = !!AI.normalizeUrl(AI.settings.url);
+    $('#ai-unconfigured').hidden = configured;
+    const log = $('#ai-log');
+    if (!ai.history.length && !ai.controller) {
+      log.replaceChildren(el('p', { class: 'empty' }, `${monthLabel(currentMonth)}の家計簿について質問できます`));
+    }
+  }
+
+  function setAiBusy(busy) {
+    $('#ai-send').disabled = busy;
+    $('#ai-stop').hidden = !busy;
+    $('#ai-reset').disabled = busy;
+    $('#ai-log').setAttribute('aria-busy', String(busy));
+    document.querySelectorAll('#ai-presets .chip').forEach((b) => { b.disabled = busy; });
+  }
+
+  async function askAi(question) {
+    const q = question.trim();
+    if (!q || ai.controller) return;
+    const errEl = $('#ai-error');
+    errEl.hidden = true;
+    const log = $('#ai-log');
+    if (!ai.history.length) log.replaceChildren();
+
+    const includeDetails = $('#ai-include-details').checked;
+    AI.save({ includeDetails });
+    const system = AI.systemMessage({
+      entries: Store.entries,
+      recurring: Store.recurring,
+      month: currentMonth,
+      today: todayStr(),
+      includeDetails
+    });
+    const userMsg = { role: 'user', content: q };
+    const messages = [system, ...ai.history, userMsg];
+
+    log.append(aiMessageNode('user', q));
+    const answerNode = aiMessageNode('assistant', '');
+    const body = answerNode.querySelector('.ai-body');
+    body.append(el('p', { class: 'ai-pending' }, '考えています…'));
+    log.append(answerNode);
+    answerNode.scrollIntoView({ block: 'nearest' });
+
+    ai.controller = new AbortController();
+    setAiBusy(true);
+    let raw = '';
+    let frame = 0;
+    const paint = () => {
+      frame = 0;
+      const text = AI.stripThinking(raw);
+      body.replaceChildren(text ? renderAiText(text) : el('p', { class: 'ai-pending' }, '考えています…'));
+    };
+    try {
+      for await (const chunk of AI.streamChat(messages, ai.controller.signal)) {
+        raw += chunk;
+        if (!frame) frame = requestAnimationFrame(paint);
+      }
+      if (frame) cancelAnimationFrame(frame);
+      paint();
+      const answer = AI.stripThinking(raw).trim();
+      if (!answer) body.replaceChildren(el('p', { class: 'ai-pending' }, '（応答が空でした）'));
+      ai.history.push(userMsg, { role: 'assistant', content: answer });
+      $('#ai-question').value = '';
+    } catch (e) {
+      if (frame) cancelAnimationFrame(frame);
+      if (e.name === 'AbortError') {
+        const partial = AI.stripThinking(raw).trim();
+        body.replaceChildren(partial ? renderAiText(partial) : el('p', { class: 'ai-pending' }, '（停止しました）'));
+        if (partial) ai.history.push(userMsg, { role: 'assistant', content: partial });
+      } else {
+        answerNode.remove();
+        log.lastElementChild?.remove();
+        if (!ai.history.length) renderAi();
+        errEl.textContent = aiErrorText(e);
+        errEl.hidden = false;
+      }
+    } finally {
+      ai.controller = null;
+      setAiBusy(false);
+    }
+  }
+
+  function renderAiSettings() {
+    const f = $('#ai-settings-form');
+    if (f.contains(document.activeElement)) return;
+    const s = AI.settings;
+    f.url.value = s.url;
+    f.apiKey.value = s.apiKey;
+    f.model.value = s.model;
+  }
+
+  function showAiTestStatus(state, msg) {
+    const st = $('#ai-test-status');
+    st.dataset.state = state;
+    st.textContent = msg;
+    st.hidden = !msg;
+  }
+
+  function initAi() {
+    AI.load();
+    $('#ai-include-details').checked = AI.settings.includeDetails;
+
+    $('#ai-form').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      askAi($('#ai-question').value);
+    });
+    $('#ai-question').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+        ev.preventDefault();
+        askAi(ev.target.value);
+      }
+    });
+    $('#ai-presets').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.chip');
+      if (btn) askAi(btn.dataset.q);
+    });
+    $('#ai-stop').addEventListener('click', () => ai.controller?.abort());
+    $('#ai-reset').addEventListener('click', () => {
+      ai.history = [];
+      $('#ai-error').hidden = true;
+      renderAi();
+    });
+    $('#ai-go-settings').addEventListener('click', () => showView('settings'));
+
+    $('#ai-settings-form').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const f = ev.target;
+      const url = AI.normalizeUrl(f.url.value);
+      if (!url) {
+        f.url.setAttribute('aria-invalid', 'true');
+        showAiTestStatus('error', '接続先URLは http:// または https:// で始まる形で入力してください');
+        return;
+      }
+      f.url.removeAttribute('aria-invalid');
+      AI.save({ url, apiKey: f.apiKey.value.trim(), model: f.model.value.trim() });
+      f.url.value = url;
+      showAiTestStatus('syncing', '接続を確認しています…');
+      withBusy(f, async () => {
+        try {
+          const models = await AI.listModels();
+          $('#ai-model-options').replaceChildren(...models.map((m) => el('option', { value: m })));
+          const chosen = AI.settings.model;
+          if (!models.length) showAiTestStatus('error', '接続できましたが、使えるモデルがありません');
+          else if (chosen && !models.includes(chosen)) showAiTestStatus('error', `接続できましたが、モデル「${chosen}」が見つかりません（候補：${models.slice(0, 5).join('、')}）`);
+          else showAiTestStatus('idle', `接続できました（使用モデル：${chosen || models[0]}）`);
+        } catch (e) {
+          showAiTestStatus('error', aiErrorText(e));
+        }
+      });
     });
   }
 

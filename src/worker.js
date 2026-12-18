@@ -6,6 +6,7 @@
  * - データは端末側で AES-256-GCM により暗号化済み。サーバーは暗号文を保存・返却するだけで中身を読めない
  * - 状態を変更するリクエストは同一オリジン + JSON のみ受け付ける（CSRF 対策）
  * - 未設定・検証失敗時はすべて拒否（フェイルクローズ）
+ * - 画面から外部へ通信できるのは、AI_ORIGINS で明示した OpenJarvis の接続先だけ（CSP connect-src）
  */
 
 import STATIC_FILES from './static.generated.js';
@@ -251,14 +252,43 @@ export default {
         return fail(500, 'internal_error');
       }
     }
-    return serveStatic(request);
+    return serveStatic(request, env);
   }
 };
 
 // ---------- 画面ファイルの配信 ----------
 
-const PAGE_HEADERS = {
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+/**
+ * AI_ORIGINS（空白またはカンマ区切り）から、CSP に入れてよいオリジンだけを取り出す。
+ * http(s) のオリジン（パス・クエリなし）以外は無視し、CSP の注入を防ぐ。
+ */
+const ORIGIN_RE = /^https?:\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:\d{1,5})?$/;
+
+export function parseAiOrigins(value) {
+  const out = [];
+  for (const s of String(value || '').split(/[\s,]+/)) {
+    if (!s) continue;
+    let u;
+    try {
+      u = new URL(s);
+    } catch {
+      continue;
+    }
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) continue;
+    if (s.replace(/\/+$/, '') !== u.origin) continue;
+    // URL として解釈できても ; や空白などを含むホストは CSP を壊すため拒否する
+    if (!ORIGIN_RE.test(u.origin)) continue;
+    if (!out.includes(u.origin)) out.push(u.origin);
+  }
+  return out;
+}
+
+export function contentSecurityPolicy(env = {}) {
+  const connect = ["'self'", ...parseAiOrigins(env.AI_ORIGINS)].join(' ');
+  return `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ${connect}; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
+}
+
+const BASE_PAGE_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
@@ -275,7 +305,8 @@ function body(file) {
   return decoded.get(file.etag);
 }
 
-export function serveStatic(request) {
+export function serveStatic(request, env = {}) {
+  const PAGE_HEADERS = { ...BASE_PAGE_HEADERS, 'Content-Security-Policy': contentSecurityPolicy(env) };
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method Not Allowed', { status: 405, headers: { ...PAGE_HEADERS, Allow: 'GET, HEAD' } });
   }
